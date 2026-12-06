@@ -180,6 +180,13 @@ flex-direction: column;
 .card-price { margin-top: 4px; font-size: 0.95rem;}
 .card-price span.yen { font-weight: 700; font-size: 1.08rem;}
 .card-price span.tax-note { color: var(--ink-soft); font-size: 0.78rem;}
+.card-stock { margin-top: 4px; font-size: 0.85rem; font-weight: 600; color: #2e7d32; }
+.card-stock.low { color: #e65100; }
+.card-stock.out { color: var(--err); }
+.card-stock.ask { color: var(--ink-soft); font-weight: 400; }
+.stock-note { margin: 10px 0 0; font-size: 0.82rem; color: var(--ink-soft); }
+.stepper.is-disabled, .mini-stepper.is-disabled { opacity: 0.45; }
+.stepper button:disabled, .mini-stepper button:disabled, .stepper input:disabled, .mini-stepper input:disabled { cursor: not-allowed; }
 .qty-row { margin-top: auto; padding-top: 10px; display: flex; align-items: center; gap: 6px;}
 .qty-row label { font-size: 0.85rem; color: var(--ink-soft);}
 .stepper { display: flex; align-items: stretch; margin-left: auto;}
@@ -406,6 +413,7 @@ body { background: #fff; color: #000;}
 </div>
 <button type="button" class="toggle-selected" id="selectedToggle" aria-pressed="false">注文する商品のみ表示</button>
 </div>
+<p class="stock-note" id="stockNote" hidden></p>
 <div class="tabs" id="categoryTabs" role="tablist" aria-label="カテゴリ"></div>
 <p class="result-count" id="resultCount"></p>
 </div>
@@ -560,6 +568,35 @@ var key = String(code || "").trim().toUpperCase();
 return Object.prototype.hasOwnProperty.call(CLIENT_CODES, key) ? CLIENT_CODES[key] : null;
 }
 
+var STOCK = {};
+var STOCK_AT = "";
+function stockOf(code) {
+return Object.prototype.hasOwnProperty.call(STOCK, code) ? STOCK[code] : undefined;
+}
+function stockMax(code) {
+var s = stockOf(code);
+return typeof s === "number" ? s : 9999;
+}
+fetch("stock.json", { cache: "no-store" }).then(function (r) {
+if (!r.ok) throw new Error("stock.json fetch failed");
+return r.json();
+}).then(function (data) {
+if (!data || !data.items) return;
+STOCK = data.items;
+STOCK_AT = data.generated_at || "";
+PRODUCTS.forEach(function (p) {
+var s = stockOf(p.code);
+if (typeof s === "number" && qty[p.code] > s) qty[p.code] = s;
+});
+var note = document.getElementById("stockNote");
+if (note && STOCK_AT) {
+note.textContent = "在庫情報：" + STOCK_AT.replace("T", " ").slice(0, 16) + " 時点（楽天市場の在庫と連動しています）";
+note.hidden = false;
+}
+renderProducts();
+renderSummary();
+}).catch(function () { });
+
 var qty = {}; // code -> quantity
 var activeCategory = "すべて";
 var searchText = "";
@@ -579,10 +616,11 @@ return String(s).replace(/[&<>"']/g, function (c) {
 return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c];
 });
 }
-function clampQty(v) {
+function clampQty(v, max) {
 v = parseInt(v, 10);
 if (isNaN(v) || v < 0) return 0;
-if (v > 9999) return 9999;
+if (typeof max !== "number" || isNaN(max) || max < 0) max = 9999;
+if (v > max) return max;
 return v;
 }
 
@@ -635,10 +673,12 @@ var area = document.getElementById("productArea");
 var resultCount = document.getElementById("resultCount");
 
 function stepperHTML(code, cls) {
-return '<div class="' + cls + '">' +
-'<button type="button" data-act="dec" data-code="' + code + '" aria-label="数量を減らす">−</button>' +
-'<input type="number" inputmode="numeric" min="0" max="9999" value="' + qty[code] + '" data-qty="' + code + '" aria-label="数量" />' +
-'<button type="button" data-act="inc" data-code="' + code + '" aria-label="数量を増やす">＋</button>' +
+var out = stockOf(code) === 0;
+var dis = out ? " disabled" : "";
+return '<div class="' + cls + (out ? " is-disabled" : "") + '">' +
+'<button type="button" data-act="dec" data-code="' + code + '" aria-label="数量を減らす"' + dis + '>−</button>' +
+'<input type="number" inputmode="numeric" min="0" max="' + stockMax(code) + '" value="' + qty[code] + '" data-qty="' + code + '" aria-label="数量"' + dis + ' />' +
+'<button type="button" data-act="inc" data-code="' + code + '" aria-label="数量を増やす"' + dis + '>＋</button>' +
 "</div>";
 }
 
@@ -657,6 +697,15 @@ document.querySelectorAll("[data-subtotal]").forEach(function (el) {
 var p = byCode[el.getAttribute("data-subtotal")];
 if (p) el.innerHTML = lineSubtotalHTML(p);
 });
+}
+
+function stockHTML(p) {
+var s = stockOf(p.code);
+if (s === undefined) return "";
+if (s === null) return '<div class="card-stock ask">在庫状況はお問い合わせください</div>';
+if (s <= 0) return '<div class="card-stock out">在庫なし</div>';
+if (s < 10) return '<div class="card-stock low">残りわずか（あと' + s + '点）</div>';
+return '<div class="card-stock">在庫あり</div>';
 }
 
 function renderProducts() {
@@ -686,6 +735,7 @@ html += '<article class="card' + (q > 0? " selected": "") + '" data-card="' + p.
 '<div class="card-pattern">' + esc(p.pattern) + "</div>" +
 '<div class="card-color">' + esc(p.color) + "</div>" +
 '<div class="card-price"><span class="yen">' + yen(p.price_ex_tax) + '</span> <span class="tax-note">（税抜）</span></div>' +
+stockHTML(p) +
 '<div class="qty-row"><label>数量</label>' + stepperHTML(p.code, "stepper") + "</div>" +
 '<div class="line-subtotal" data-subtotal="' + p.code + '">' + lineSubtotalHTML(p) + "</div>" +
 "</div></article>";
@@ -708,7 +758,7 @@ setQty(input.getAttribute("data-qty"), clampQty(input.value));
 });
 
 function setQty(code, v) {
-qty[code] = clampQty(v);
+qty[code] = clampQty(v, stockMax(code));
 // sync every input for this code
 document.querySelectorAll('input[data-qty="' + code + '"]').forEach(function (inp) { inp.value = qty[code];});
 var card = document.querySelector('[data-card="' + code + '"]');
